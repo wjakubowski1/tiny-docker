@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mount.h> // required for mount() and MS_* flags
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -18,6 +19,34 @@ int child_fn(void *arg) {
     perror("sethostname failed");
     return EXIT_FAILURE;
   }
+
+  // @ FILESYSTEM AND MOUNT ISOLATION
+  // makes mounts private so changes inside the container don't leak to the host
+  if (mount(NULL, "/", NULL, MS_REC | MS_PRIVATE, NULL) != 0) {
+    perror("mount private failed");
+    return EXIT_FAILURE;
+  }
+
+  // traps the process inside the alpine rootfs folder
+  if (chroot("./rootfs") != 0) {
+    perror("chroot failed");
+    return EXIT_FAILURE;
+  }
+
+  // moves working directory to the new root so it can't reference anything outside
+  if (chdir("/") != 0) {
+    perror("chdir failed");
+    return EXIT_FAILURE;
+  }
+
+  // mounts a fresh /proc so tools like ps only see container processes
+  if (mount("proc", "/proc", "proc", 0, NULL) != 0) {
+    perror("mount /proc failed");
+    return EXIT_FAILURE;
+  }
+
+
+
 
   // prepares arguments to launch a basic shell inside the container
   char *args[] = {"/bin/sh", NULL};
@@ -44,9 +73,9 @@ int main() {
   // so it must point clone() to the TOP (end) of the allocated memory block
   char *stack_top = stack + STACK_SIZE;
 
-  // flags to isolate Hostname (UTS) and Process IDs (PID)
+  // flags to isolate hostname (UTS), process IDs (PID), and mounts (NS)
   // SIGCHLD tells the kernel to notify the parent when the child finishes (so waitpid works)
-  int flags = CLONE_NEWUTS | CLONE_NEWPID | SIGCHLD;
+  int flags = CLONE_NEWUTS | CLONE_NEWPID | CLONE_NEWNS | SIGCHLD; // added CLONE_NEWNS
 
   // spawns the isolated child process
   pid_t pid = clone(child_fn, stack_top, flags, NULL);
